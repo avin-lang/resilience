@@ -1,0 +1,156 @@
+module tests
+
+// What each piece refuses where it is made, and the nearest value it takes: a test here passes by
+// trapping with the message named, after the value at the edge of what is allowed was taken.
+import dev.avinlang.resilience.{CircuitBreaker, RateLimiter, RetryPolicy}
+import avin.time.{micros, millis, seconds}
+
+@test("the values at the edge of what each piece allows are taken")
+edgesTaken()
+  assertEq(RetryPolicy(maxAttempts = 1).maxAttempts, 1)
+  assertEq(RetryPolicy(initialDelay = micros(0)).initialDelay, micros(0))
+  assertEq(RetryPolicy(initialDelay = seconds(1), maxDelay = seconds(1)).maxDelay, seconds(1))
+  assertEq(RetryPolicy(multiplier = 1.0).multiplier, 1.0)
+  assertEq(RetryPolicy(multiplier = 1000000.0).multiplier, 1000000.0)
+  assertEq(RetryPolicy(jitter = 0.0).jitter, 0.0)
+  assertEq(RetryPolicy(jitter = 1.0).jitter, 1.0)
+  assertEq(RetryPolicy(maxElapsed = Some(micros(0))).maxElapsed, Some(micros(0)))
+  assertEq(RetryPolicy().backoff(1), millis(100))
+  assertEq(CircuitBreaker(failureThreshold = 1).failureThreshold, 1)
+  assertEq(CircuitBreaker(openFor = micros(0)).openFor, micros(0))
+  assertEq(CircuitBreaker(trialCalls = 1).trialCalls, 1)
+  assertEq(RateLimiter(1, seconds(1)).rate, 1)
+  assertEq(RateLimiter(1, seconds(1), burst = 1).burst, 1)
+  assertEq(RateLimiter(1, seconds(1), maxKeys = 1).maxKeys, 1)
+  assertEq(RateLimiter(1000, millis(1)).per, millis(1))
+  assertEq(RateLimiter(1, micros(1)).per, micros(1))
+
+@test("a retry policy makes at least one attempt", should_trap: "a retry policy of 0 attempts: it makes at least one")
+attemptsNone()
+  println(RetryPolicy(maxAttempts = 1).maxAttempts)
+  println(RetryPolicy(maxAttempts = 0).maxAttempts)
+
+@test("a retry policy's attempts are not negative", should_trap: "a retry policy of -3 attempts: it makes at least one")
+attemptsNegative()
+  println(RetryPolicy(maxAttempts = -3).maxAttempts)
+
+@test(
+    "a retry policy's initial delay is not negative",
+    should_trap: "a retry policy's initial delay of -1us: it is not negative"
+)
+initialNegative()
+  println(RetryPolicy(initialDelay = micros(0)).initialDelay)
+  println(RetryPolicy(initialDelay = micros(-1)).initialDelay)
+
+@test(
+    "a retry policy's maximum delay is at least its initial delay",
+    should_trap: "a retry policy's maximum delay of 999.999ms: it is at least the initial delay, 1s"
+)
+maxDelayShort()
+  println(RetryPolicy(initialDelay = seconds(1), maxDelay = seconds(1)).maxDelay)
+  println(RetryPolicy(initialDelay = seconds(1), maxDelay = seconds(1) - micros(1)).maxDelay)
+
+@test(
+    "a retry policy's multiplier is at least one",
+    should_trap: "a retry policy's multiplier of 0.999: it is a finite number at least one"
+)
+multiplierSmall()
+  println(RetryPolicy(multiplier = 1.0).multiplier)
+  println(RetryPolicy(multiplier = 0.999).multiplier)
+
+@test(
+    "a retry policy's multiplier is not infinite",
+    should_trap: "a retry policy's multiplier of inf: it is a finite number at least one"
+)
+multiplierInfinite()
+  println(RetryPolicy(multiplier = 1000000.0).multiplier)
+  println(RetryPolicy(multiplier = real.PositiveInfinity).multiplier)
+
+@test(
+    "a retry policy's multiplier is a number",
+    should_trap: "a retry policy's multiplier of NaN: it is a finite number at least one"
+)
+multiplierNaN()
+  println(RetryPolicy(multiplier = real.NaN).multiplier)
+
+@test("a retry policy's jitter is at most one", should_trap: "a retry policy's jitter of 1.5: it is from zero to one")
+jitterLarge()
+  println(RetryPolicy(jitter = 0.0).jitter)
+  println(RetryPolicy(jitter = 1.0).jitter)
+  println(RetryPolicy(jitter = 1.5).jitter)
+
+@test(
+    "a retry policy's jitter is not negative",
+    should_trap: "a retry policy's jitter of -0.1: it is from zero to one"
+)
+jitterNegative()
+  println(RetryPolicy(jitter = -0.1).jitter)
+
+@test(
+    "a retry policy's maximum elapsed time is not negative",
+    should_trap: "a retry policy's maximum elapsed time of -1us: it is not negative"
+)
+elapsedNegative()
+  println(RetryPolicy(maxElapsed = Some(micros(0))).maxElapsed)
+  println(RetryPolicy(maxElapsed = Some(micros(-1))).maxElapsed)
+
+@test("retries are counted from one", should_trap: "retry 0: retries are counted from one")
+backoffOfNone()
+  val p = RetryPolicy()
+  println(p.backoff(1))
+  println(p.backoff(0))
+
+@test(
+    "the wait before a retry counted below one traps as its backoff does",
+    should_trap: "retry -1: retries are counted from one"
+)
+delayOfNegative()
+  println(RetryPolicy().delay(-1))
+
+@test(
+    "a breaker opens at one failure at least",
+    should_trap: "a breaker opening at 0 failures: it is at least one"
+)
+thresholdNone()
+  println(CircuitBreaker(failureThreshold = 1).failureThreshold)
+  println(CircuitBreaker(failureThreshold = 0).failureThreshold)
+
+@test("a breaker is not open for a negative time", should_trap: "a breaker open for -1us: it is not negative")
+openForNegative()
+  println(CircuitBreaker(openFor = micros(0)).openFor)
+  println(CircuitBreaker(openFor = micros(-1)).openFor)
+
+@test(
+    "a half-open breaker lets one trial call through at least",
+    should_trap: "a breaker letting 0 trial calls through: it is at least one"
+)
+trialsNone()
+  println(CircuitBreaker(trialCalls = 1).trialCalls)
+  println(CircuitBreaker(trialCalls = 0).trialCalls)
+
+@test("a limiter's rate is at least one", should_trap: "a rate of 0 tokens: it is at least one")
+rateNone()
+  println(RateLimiter(1, seconds(1)).rate)
+  println(RateLimiter(0, seconds(1)).rate)
+
+@test("a limiter's burst is at least one", should_trap: "a burst of 0 tokens: it is at least one")
+burstNone()
+  println(RateLimiter(1, seconds(1), burst = 1).burst)
+  println(RateLimiter(1, seconds(1), burst = 0).burst)
+
+@test("a limiter's burst is not negative", should_trap: "a burst of -1 tokens: it is at least one")
+burstNegative()
+  println(RateLimiter(5, seconds(1), burst = -1).burst)
+
+@test("a limiter holds one key at least", should_trap: "a limit of 0 keys: it is at least one")
+keysNone()
+  println(RateLimiter(1, seconds(1), maxKeys = 1).maxKeys)
+  println(RateLimiter(1, seconds(1), maxKeys = 0).maxKeys)
+
+@test(
+    "a limiter gives each token a whole microsecond",
+    should_trap: "1001 tokens every 1ms: each token needs at least a microsecond"
+)
+perShort()
+  println(RateLimiter(1000, millis(1)).per)
+  println(RateLimiter(1001, millis(1)).per)

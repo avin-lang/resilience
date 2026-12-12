@@ -1,0 +1,299 @@
+module tests
+
+// The edges of each piece, on time the tests set: a policy of one attempt and of two, an elapsed bound
+// of zero, a breaker at the instant it half opens and through each way out of half open, a limiter at
+// the instant a token comes and at the bound of its keys, and each piece used by several threads at
+// once.
+import dev.avinlang.resilience.{
+  BreakerError, BreakerOpen, BreakerState, CallFailed, CircuitBreaker, Clock, Pause, RateLimiter, RetryPolicy, retry
+}
+
+import avin.threads.{Atomic, Mutex, scope}
+import avin.time.{Duration, hours, micros, millis, seconds}
+
+// A clock the test moves: `read` tells its time, `rest` moves it on by a wait and counts the wait.
+private class Hands(): Sendable
+  private val at = Atomic(long(0))
+  private val rests = Atomic(0)
+  read -> Clock = () -> Duration(at.load())
+  rest -> Pause = d ->
+    _ = at.add(d.micros)
+    _ = rests.add(1)
+  move(d: Duration) = _ = at.add(d.micros)
+  rested -> int = rests.load()
+
+// What the tests' calls fail with.
+private data Oops(code: int)
+
+// A policy on `h` waiting exactly 100ms before every retry.
+private steady(h: Hands, attempts: int, maxElapsed: Option[Duration] = None) -> RetryPolicy =
+  RetryPolicy(attempts, millis(100), millis(100), 1.0, 0.0, maxElapsed, h.read, h.rest)
+
+// A call through `b` that succeeds, and one that fails, each told as a word.
+private pass(b: CircuitBreaker) -> string = outcome(b.call(() -> Ok[int, Oops](1)))
+private flop(b: CircuitBreaker) -> string = outcome(b.call(() -> Err[int, Oops](Oops(1))))
+
+private outcome(r: Result[int, BreakerError[Oops]]) -> string = r match
+  Ok(_) -> "made"
+  Err(BreakerOpen(wait)) -> s"refused $wait"
+  Err(CallFailed(_)) -> "failed"
+
+// A breaker on `h` that opens at the first failure, for ten seconds, telling `changes` of each change.
+private guarded(h: Hands, changes: Mutex[Vector[string]], trials: int = 1) -> CircuitBreaker =
+  CircuitBreaker(1, seconds(10), trials, h.read, (a, b) -> _ = changes.update(v -> v :+ s"$a>$b"))
+
+@test("a policy of one attempt runs the work once and never waits, whether it fails or not")
+oneAttempt()
+  val h = Hands()
+  var calls = 0
+  val failed: Result[int, Oops] = retry(steady(h, 1), () ->
+    calls += 1
+    Err(Oops(calls)))
+  assertEq(failed, Err(Oops(1)))
+  assertEq(calls, 1)
+  val fine: Result[int, Oops] = retry(steady(h, 1), () ->
+    calls += 1
+    Ok(calls))
+  assertEq(fine, Ok(2))
+  assertEq(h.rested, 0)
+
+@test("a policy of two attempts waits once, and answers the second result")
+twoAttempts()
+  val h = Hands()
+  var calls = 0
+  val r: Result[int, Oops] = retry(steady(h, 2), () ->
+    calls += 1
+    Err(Oops(calls)))
+  assertEq(r, Err(Oops(2)))
+  assertEq(calls, 2)
+  assertEq(h.rested, 1)
+  assertEq(h.read(), millis(100))
+
+@test("where retryable accepts nothing, the work runs once however many attempts the policy has")
+nothingRetryable()
+  val h = Hands()
+  var calls = 0
+  val r: Result[int, Oops] = retry(steady(h, 9), _ -> false, () ->
+    calls += 1
+    Err(Oops(calls)))
+  assertEq(r, Err(Oops(1)))
+  assertEq(h.rested, 0)
+
+@test("an elapsed bound of zero stops a retry that waits, and lets through one that does not")
+elapsedOfZero()
+  val h = Hands()
+  var calls = 0
+  val r: Result[int, Oops] = retry(steady(h, 5, Some(micros(0))), () ->
+    calls += 1
+    Err(Oops(calls)))
+  assertEq(r, Err(Oops(1)))
+  assertEq(h.rested, 0)
+  val atOnce = RetryPolicy(3, micros(0), micros(0), 1.0, 0.0, Some(micros(0)), h.read, h.rest)
+  var again = 0
+  val s: Result[int, Oops] = retry(atOnce, () ->
+    again += 1
+    Err(Oops(again)))
+  assertEq(s, Err(Oops(3)))
+  assertEq(again, 3)
+
+@test("an open breaker is still open a microsecond before openFor has passed, and half open at it")
+halfOpenInstant()
+  val h = Hands()
+  val changes = Mutex[Vector[string]]([])
+  val b = guarded(h, changes)
+  assertEq(flop(b), "failed")
+  h.move(seconds(10) - micros(1))
+  assertEq(b.state, BreakerState.Open)
+  assertEq(pass(b), "refused 1us")
+  assertEq(b.failures, 0)
+  h.move(micros(1))
+  assertEq(b.state, BreakerState.HalfOpen)
+  assertEq(b.failures, 0)
+  assertEq(changes.get(), ["Closed>Open", "Open>HalfOpen"])
+
+@test("tripping an open breaker opens it for openFor from the trip, telling the listener nothing")
+tripAgain()
+  val h = Hands()
+  val changes = Mutex[Vector[string]]([])
+  val b = guarded(h, changes)
+  _ = flop(b)
+  h.move(seconds(6))
+  b.trip()
+  h.move(seconds(6))
+  assertEq(pass(b), "refused 4s")
+  assertEq(changes.get(), ["Closed>Open"])
+  h.move(seconds(4))
+  assertEq(pass(b), "made")
+  assertEq(changes.get(), ["Closed>Open", "Open>HalfOpen", "HalfOpen>Closed"])
+
+@test("half open, trip opens it and reset closes it, and neither leaves a trial counted")
+outOfHalfOpen()
+  val h = Hands()
+  val changes = Mutex[Vector[string]]([])
+  val b = guarded(h, changes, trials = 2)
+  _ = flop(b)
+  h.move(seconds(10))
+  assertEq(pass(b), "made")
+  assertEq(b.state, BreakerState.HalfOpen)
+  b.trip()
+  assertEq(b.state, BreakerState.Open)
+  h.move(seconds(10))
+  // The success before the trip is forgotten: two more are needed to close.
+  assertEq(pass(b), "made")
+  assertEq(b.state, BreakerState.HalfOpen)
+  b.reset()
+  assertEq(b.state, BreakerState.Closed)
+  assertEq(b.failures, 0)
+  assertEq(
+    changes.get(),
+    ["Closed>Open", "Open>HalfOpen", "HalfOpen>Open", "Open>HalfOpen", "HalfOpen>Closed"]
+  )
+
+@test("a failed trial forgets the trials that passed before it")
+failedTrialForgets()
+  val h = Hands()
+  val changes = Mutex[Vector[string]]([])
+  val b = guarded(h, changes, trials = 2)
+  _ = flop(b)
+  h.move(seconds(10))
+  assertEq([pass(b), flop(b)], ["made", "failed"])
+  assertEq(b.state, BreakerState.Open)
+  h.move(seconds(10))
+  assertEq(pass(b), "made")
+  assertEq(b.state, BreakerState.HalfOpen)
+  assertEq(pass(b), "made")
+  assertEq(b.state, BreakerState.Closed)
+
+@test("half open, an error isFailure does not accept is a trial passed, and closes the breaker")
+trialNotAFailure()
+  val h = Hands()
+  val changes = Mutex[Vector[string]]([])
+  val b = guarded(h, changes)
+  _ = flop(b)
+  h.move(seconds(10))
+  val r = b.call(e -> e.code >= 500, () -> Err[int, Oops](Oops(404)))
+  assertEq(outcome(r), "failed")
+  assertEq(b.state, BreakerState.Closed)
+  val s = b.call(e -> e.code >= 500, () -> Err[int, Oops](Oops(503)))
+  assertEq(outcome(s), "failed")
+  assertEq(b.state, BreakerState.Open)
+
+@test("a breaker half open under several threads closes once, every call either made or refused")
+halfOpenThreads()
+  val h = Hands()
+  val changes = Mutex[Vector[string]]([])
+  val b = guarded(h, changes)
+  _ = flop(b)
+  h.move(seconds(10))
+  val made = Atomic(0)
+  val refused = Atomic(0)
+  scope(s ->
+    for _ in 0 ..< 8
+      s.spawn(() ->
+        for _ in 0 ..< 50
+          if pass(b) == "made" then _ = made.add(1) else _ = refused.add(1)
+        ()))
+  assertEq(made.load() + refused.load(), 400)
+  assert(made.load() >= 1)
+  assertEq(b.state, BreakerState.Closed)
+  assertEq(changes.get(), ["Closed>Open", "Open>HalfOpen", "HalfOpen>Closed"])
+
+@test("a token comes at the end of its interval and not a microsecond before")
+tokenInstant()
+  val h = Hands()
+  val l = RateLimiter(1, seconds(1), clock = h.read, pause = h.rest)
+  assertEq(l.admit(), Ok(()))
+  assertEq(l.admit(), Err(seconds(1)))
+  h.move(seconds(1) - micros(1))
+  assertEq(l.admit(), Err(micros(1)))
+  h.move(micros(1))
+  assertEq(l.admit(), Ok(()))
+  assertEq(l.admit(), Err(seconds(1)))
+
+@test("a bucket fills to its burst and no further, however long it is left")
+burstIsTheMost()
+  val h = Hands()
+  val l = RateLimiter(2, seconds(1), clock = h.read, pause = h.rest)
+  assertEq([l.admit(), l.admit(), l.admit()], [Ok(()), Ok(()), Err(millis(500))])
+  h.move(seconds(1))
+  assertEq([l.admit(), l.admit(), l.admit()], [Ok(()), Ok(()), Err(millis(500))])
+  h.move(hours(1))
+  assertEq([l.admit(), l.admit(), l.admit()], [Ok(()), Ok(()), Err(millis(500))])
+  // Half a refill gives one token of the two.
+  h.move(millis(1000))
+  _ = l.admit()
+  _ = l.admit()
+  h.move(millis(500))
+  assertEq([l.admit(), l.admit()], [Ok(()), Err(millis(500))])
+
+@test("a limiter of one key forgets the key it holds for each new one")
+oneKey()
+  val h = Hands()
+  val l = RateLimiter(1, seconds(1), maxKeys = 1, clock = h.read)
+  assertEq(l.admit("a"), Ok(()))
+  assertEq(l.admit("a"), Err(seconds(1)))
+  assertEq(l.admit("b"), Ok(()))
+  assertEq(l.size, 1)
+  // `a` was forgotten, so its bucket is new and full.
+  assertEq(l.admit("a"), Ok(()))
+  assertEq(l.size, 1)
+
+@test("where no bucket is full, room is made by forgetting the one nearest to full")
+nearestToFull()
+  val h = Hands()
+  val l = RateLimiter(1, seconds(1), burst = 3, maxKeys = 2, clock = h.read)
+  _ = l.admit("a")
+  _ = l.admit("a")
+  _ = l.admit("b")
+  assertEq(l.admit("c"), Ok(()))
+  assertEq(l.size, 2)
+  // `a`, two tokens down, was kept: it has its one token left and no more.
+  assertEq([l.admit("a"), l.admit("a")], [Ok(()), Err(seconds(1))])
+  // `b` was forgotten, so it has a whole burst again.
+  assertEq([l.admit("b"), l.admit("b"), l.admit("b"), l.admit("b")], [Ok(()), Ok(()), Ok(()), Err(seconds(1))])
+
+@test("several threads taking from one bucket are given its burst between them and no more")
+oneBucketThreads()
+  val h = Hands()
+  val l = RateLimiter(1, hours(1), burst = 100, clock = h.read)
+  val taken = Atomic(0)
+  val turnedAway = Atomic(0)
+  scope(s ->
+    for _ in 0 ..< 8
+      s.spawn(() ->
+        for _ in 0 ..< 50
+          l.admit("shared") match
+            Ok(_) -> _ = taken.add(1)
+            Err(_) -> _ = turnedAway.add(1)
+        ()))
+  assertEq(taken.load(), 100)
+  assertEq(turnedAway.load(), 300)
+  assertEq(l.size, 1)
+
+@test("several threads each with a key of its own are each given a whole burst")
+ownBucketThreads()
+  val h = Hands()
+  val l = RateLimiter(1, hours(1), burst = 5, clock = h.read)
+  val taken = Atomic(0)
+  scope(s ->
+    for i in 0 ..< 8
+      s.spawn(() ->
+        for _ in 0 ..< 20
+          if l.admit(s"key $i").isOk then _ = taken.add(1)
+        ()))
+  assertEq(taken.load(), 40)
+  assertEq(l.size, 8)
+
+@test("several threads waiting on one bucket each get every token they wait for")
+acquireThreads()
+  val h = Hands()
+  val l = RateLimiter(1000, seconds(1), burst = 1, clock = h.read, pause = h.rest)
+  val taken = Atomic(0)
+  scope(s ->
+    for _ in 0 ..< 4
+      s.spawn(() ->
+        for _ in 0 ..< 25
+          if l.acquire() then _ = taken.add(1)
+        ()))
+  assertEq(taken.load(), 100)
+  assert(h.rested >= 99)

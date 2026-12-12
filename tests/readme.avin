@@ -1,0 +1,94 @@
+module tests
+
+// The README's examples: work retried until it answers, only the errors worth retrying, a breaker
+// opening and closing again, a limiter's burst and its wait, and a policy driven on time of the
+// test's own.
+import dev.avinlang.resilience.{BreakerOpen, BreakerState, CallFailed, CircuitBreaker, RateLimiter, RetryPolicy, retry}
+import avin.threads.Atomic
+import avin.time.{Duration, micros, millis, seconds}
+
+private data Busy(status: int)
+
+@test("the README's retry: work failing twice answers on the third attempt")
+readmeRetry()
+  var attempts = 0
+  val policy = RetryPolicy(maxAttempts = 5, initialDelay = millis(1))
+  val reply: Result[string, string] = retry(policy, () ->
+    attempts += 1
+    if attempts < 3 then Err("busy") else Ok(s"answered on attempt $attempts"))
+  assertEq(reply, Ok("answered on attempt 3"))
+
+@test("the README's retryable errors: a refusal is answered at once")
+readmeRetryable()
+  var attempts = 0
+  val policy = RetryPolicy(maxAttempts = 5, initialDelay = millis(1))
+  val reply: Result[string, Busy] = retry(policy, e -> e.status >= 500, () ->
+    attempts += 1
+    Err(Busy(403)))
+  assertEq(reply, Err(Busy(403)))
+  assertEq(attempts, 1)
+
+@test("the README's backoff: 50ms doubling to at most a second")
+readmeBackoff()
+  val policy = RetryPolicy(maxAttempts = 8, initialDelay = millis(50), maxDelay = seconds(1))
+  assertEq(policy.backoff(1), millis(50))
+  assertEq(policy.backoff(2), millis(100))
+  assertEq(policy.backoff(5), millis(800))
+  assertEq(policy.backoff(6), seconds(1))
+
+private charge(up: bool) -> Result[string, string] = if up then Ok("receipt") else Err("no answer")
+
+private pay(payments: CircuitBreaker, up: bool) -> string = payments.call(() -> charge(up)) match
+  Ok(receipt) -> receipt
+  Err(BreakerOpen(_)) -> "try later"
+  Err(CallFailed(e)) -> s"declined: $e"
+
+@test("the README's breaker: two failures open it, and a trial call closes it again")
+readmeBreaker()
+  val payments = CircuitBreaker(failureThreshold = 2, openFor = millis(0))
+  assertEq(pay(payments, true), "receipt")
+  assertEq(pay(payments, false), "declined: no answer")
+  assertEq(pay(payments, false), "declined: no answer")
+  // Open for no time at all, it is half open at once, and the next call is its trial.
+  assertEq(payments.state, BreakerState.HalfOpen)
+  assertEq(pay(payments, true), "receipt")
+  assertEq(payments.state, BreakerState.Closed)
+
+@test("the README's open breaker makes no call")
+readmeBreakerOpen()
+  val payments = CircuitBreaker(failureThreshold = 2, openFor = seconds(30))
+  _ = pay(payments, false)
+  _ = pay(payments, false)
+  assertEq(payments.state, BreakerState.Open)
+  assertEq(pay(payments, true), "try later")
+
+@test("the README's limiter: a burst at once, then a refusal telling the wait, keys apart")
+readmeLimiter()
+  val outbound = RateLimiter(2, seconds(3600), burst = 3)
+  assertEq([outbound.admit("ann"), outbound.admit("ann"), outbound.admit("ann")], [Ok(()), Ok(()), Ok(())])
+  assert(outbound.admit("ann").isErr)
+  assertEq(outbound.admit("bob"), Ok(()))
+  assertEq(outbound.size, 2)
+
+@test("the README's acquire waits for the next token")
+readmeAcquire()
+  val steady = RateLimiter(1000, seconds(1), burst = 1)
+  var sent = 0
+  for _ in 0 ..< 3
+    if steady.acquire() then sent += 1
+  assertEq(sent, 3)
+
+@test("the README's own time: a policy's waits read without waiting")
+readmeOwnTime()
+  val time = Atomic(long(0))
+  val policy = RetryPolicy(
+    maxAttempts = 4,
+    initialDelay = seconds(1),
+    jitter = 0.0,
+    clock = () -> Duration(time.load()),
+    pause = d -> _ = time.add(d.micros)
+  )
+  val reply: Result[int, string] = retry(policy, () -> Err("down"))
+  assertEq(reply, Err("down"))
+  assertEq(Duration(time.load()), seconds(7))
+  assertEq(micros(time.load()), seconds(7))
