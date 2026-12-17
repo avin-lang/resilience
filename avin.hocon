@@ -1,1 +1,1 @@
-package { name = "resilience", version = "0.0.1", avin = "0.0.49", description = "Keeping a program working while what it depends on fails: retry with backoff and jitter, a circuit breaker, and a keyed rate limiter" }
+package { name = "resilience", version = "0.0.2", avin = "0.0.49", description = "Keeping a program working while what it depends on fails: retry with backoff and jitter, a circuit breaker, and a keyed rate limiter" }

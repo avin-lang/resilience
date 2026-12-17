@@ -10,12 +10,12 @@ The package's module is **`dev.avinlang.resilience`**, written in Avin; the impo
 
 ```hocon
 dependencies {
-  resilience { git = "github.com/avin-lang/resilience", version = "0.0.1" }
+  resilience { git = "github.com/avin-lang/resilience", version = "0.0.2" }
 }
 ```
 
-or with `avin add github.com/avin-lang/resilience@0.0.1`. The package needs nothing beyond the
-standard library. resilience 0.0.1 needs avin 0.0.49 or later.
+or with `avin add github.com/avin-lang/resilience@0.0.2`. The package needs nothing beyond the
+standard library. resilience 0.0.2 needs avin 0.0.49 or later.
 
 ```avin
 import dev.avinlang.resilience.{RetryPolicy, retry}
