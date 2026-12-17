@@ -83,7 +83,10 @@ backoffConstant()
   for n in [1, 2, int.MaxValue]
     assertEq(zero.backoff(n), micros(0))
   val zeroUp = RetryPolicy(initialDelay = micros(0))
-  assertEq(zeroUp.backoff(40), micros(0))
+  for n in [40, 2000, int.MaxValue]
+    assertEq(zeroUp.backoff(n), micros(0))
+  val normal = RetryPolicy(initialDelay = millis(100), maxDelay = seconds(10), multiplier = 2.0)
+  assertEq([normal.backoff(1), normal.backoff(2), normal.backoff(3), normal.backoff(20)], [millis(100), millis(200), millis(400), seconds(10)])
   val pinned = RetryPolicy(initialDelay = seconds(2), maxDelay = seconds(2), multiplier = 7.0)
   for n in [1, 2, 3, int.MaxValue]
     assertEq(pinned.backoff(n), seconds(2))
@@ -113,6 +116,20 @@ jitterBounds()
   val wild = Draws([-1.0, 2.0, 1.0])
   val p = RetryPolicy(initialDelay = millis(10), multiplier = 1.0, random = wild.draw)
   assertEq([p.delay(1), p.delay(1), p.delay(1)], [millis(10), micros(0), micros(0)])
+  val odd = Draws([real.NaN, 1e300, real.PositiveInfinity, real.NegativeInfinity])
+  val q = RetryPolicy(initialDelay = millis(10), multiplier = 1.0, random = odd.draw)
+  assertEq(
+    [q.delay(1), q.delay(1), q.delay(1), q.delay(1)],
+    [millis(10), micros(0), micros(0), millis(10)],
+  )
+  val all = Draws([1.0, 0.5])
+  val longest = RetryPolicy(
+    initialDelay = micros(long.MaxValue),
+    maxDelay = micros(long.MaxValue),
+    multiplier = 1.0,
+    random = all.draw,
+  )
+  assertEq([longest.delay(1), longest.delay(1)], [micros(0), micros(4611686018427387903)])
   val d = Draws([0.5])
   val zero = RetryPolicy(initialDelay = micros(0), random = d.draw)
   assertEq(zero.delay(1), micros(0))

@@ -52,6 +52,8 @@ class RetryPolicy(
   // `initialDelay × multiplierⁿ⁻¹`, at most `maxDelay`. An `n` below one traps.
   backoff(n: int) -> Duration
     if n < 1 then fail(s"retry $n: retries are counted from one")
+    // Zero stays zero, also where the multiplier's power is infinite and the product NaN.
+    if initialDelay.micros == 0 then return initialDelay
     val cap = real(maxDelay.micros)
     val grown = real(initialDelay.micros) * pow(multiplier, real(n - 1))
     if grown >= cap then maxDelay else micros(long(grown))
@@ -60,8 +62,11 @@ class RetryPolicy(
   delay(n: int) -> Duration
     val b = backoff(n).micros
     if jitter == 0.0 || b == 0 then return micros(b)
-    val off = long(real(b) * jitter * random())
-    micros(if off <= 0 then b elif off >= b then 0 else b - off)
+    // A draw out of range, NaN among them, takes off none of the backoff or all of it.
+    val off = real(b) * jitter * random()
+    if !(off > 0.0) then return micros(b)
+    if off >= real(b) then return micros(0)
+    micros(b - long(off))
 
   // Runs `body`, and again after each `Err` until it answers `Ok` or the policy stops, and answers its
   // last result. See `retry`.
