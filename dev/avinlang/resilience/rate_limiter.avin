@@ -62,7 +62,7 @@ class RateLimiter(
       admit(key) match
         Ok(()) -> return true
         Err(wait) ->
-          if !beforeDeadline(wait) then return false
+          if not beforeDeadline(wait) then return false
           pause(wait)
     false
 
@@ -91,7 +91,7 @@ private class Buckets()
       Some(t) -> if t > now then t else now
       None -> now
     if next - now > slack then return next - now - slack
-    if held.isEmpty && due.size >= maxKeys then makeRoom(now)
+    if held.isEmpty and due.size >= maxKeys then makeRoom(now)
     due = due.updated(k, next + interval)
     0
 

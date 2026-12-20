@@ -100,10 +100,10 @@ class CircuitBreaker(
     val wait = openFor.micros
     val trials = trialCalls
     val admitted = told(core.with(c -> c.admit(now, wait, trials)))
-    if !admitted.admitted then return Err(BreakerOpen(Duration(admitted.wait)))
+    if not admitted.admitted then return Err(BreakerOpen(Duration(admitted.wait)))
     val generation = admitted.generation
     var settled = false
-    defer if !settled then core.with(c -> c.abandon(generation))
+    defer if not settled then core.with(c -> c.abandon(generation))
     val result = body()
     val failed = result match
       Ok(_) -> false
@@ -157,7 +157,7 @@ private class BreakerCore()
 
   // Half opens the breaker where it is open and `openFor` has passed by `now`, answering the change.
   look(now: long, openFor: long) -> Step
-    if state == Open && now - openedAt >= openFor then enter(HalfOpen, now) else Step(state, state)
+    if state == Open and now - openedAt >= openFor then enter(HalfOpen, now) else Step(state, state)
 
   // Lets a call through at `now`, where the breaker allows one.
   admit(now: long, openFor: long, trialCalls: int) -> Step
@@ -177,7 +177,7 @@ private class BreakerCore()
     if gen != generation then return Step(state, state)
     state match
       Closed ->
-        if !failed
+        if not failed
           failures = 0
           Step(state, state)
         else
@@ -192,4 +192,4 @@ private class BreakerCore()
 
   // Frees the place of a call let through in `gen` that ended with no outcome.
   abandon(gen: long) -> unit
-    if gen == generation && state == HalfOpen then trials -= 1
+    if gen == generation and state == HalfOpen then trials -= 1

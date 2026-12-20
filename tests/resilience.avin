@@ -34,7 +34,7 @@ private class Draws(values: Vector[real]): Sendable
   private val next = Atomic(0)
   draw -> Uniform = () ->
     val i = next.add(1) - 1
-    values(i % values.length)
+    values(i rem values.length)
   count -> int = next.load()
 
 // The error the tests' work fails with: `transient` says whether waiting may help.
@@ -277,7 +277,7 @@ sharedPolicy()
   scope(s ->
     for i in 0 ..< 16
       s.spawn(() ->
-        val work = Flaky(i % 4)
+        val work = Flaky(i rem 4)
         retry(p, () -> work.run()) match
           Ok(k) -> _ = total.add(k)
           Err(_) -> ()))

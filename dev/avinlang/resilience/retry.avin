@@ -40,10 +40,10 @@ class RetryPolicy(
   if maxDelay < initialDelay then fail(
     s"a retry policy's maximum delay of $maxDelay: it is at least the initial delay, $initialDelay"
   )
-  if !(multiplier.isFinite && multiplier >= 1.0) then fail(
+  if not (multiplier.isFinite and multiplier >= 1.0) then fail(
     s"a retry policy's multiplier of $multiplier: it is a finite number at least one"
   )
-  if !(0.0 <= jitter <= 1.0) then fail(s"a retry policy's jitter of $jitter: it is from zero to one")
+  if not (0.0 <= jitter <= 1.0) then fail(s"a retry policy's jitter of $jitter: it is from zero to one")
   maxElapsed match
     Some(m) -> if m.isNegative then fail(s"a retry policy's maximum elapsed time of $m: it is not negative")
     None -> ()
@@ -61,10 +61,10 @@ class RetryPolicy(
   // The wait before retry `n`: its backoff, less the part of it `jitter` lets a draw take off.
   delay(n: int) -> Duration
     val b = backoff(n).micros
-    if jitter == 0.0 || b == 0 then return micros(b)
+    if jitter == 0.0 or b == 0 then return micros(b)
     // A draw out of range, NaN among them, takes off none of the backoff or all of it.
     val off = real(b) * jitter * random()
-    if !(off > 0.0) then return micros(b)
+    if not (off > 0.0) then return micros(b)
     if off >= real(b) then return micros(0)
     micros(b - long(off))
 
@@ -78,9 +78,9 @@ class RetryPolicy(
     val start = clock()
     var result = body()
     var n = 1
-    while n < maxAttempts && worthRetrying(result, retryable)
+    while n < maxAttempts and worthRetrying(result, retryable)
       val wait = delay(n)
-      if !inTime(start, wait) then return result
+      if not inTime(start, wait) then return result
       pause(wait)
       n += 1
       result = body()
@@ -92,7 +92,7 @@ class RetryPolicy(
     val withinElapsed = maxElapsed match
       Some(m) -> clock() - start + wait <= m
       None -> true
-    withinElapsed && Context.current().remaining().forall(left -> wait < left)
+    withinElapsed and Context.current().remaining().forall(left -> wait < left)
 
 // Whether `result` failed with an error `retryable` accepts.
 private worthRetrying[T, E](result: Result[T, E], retryable: (E) -> bool) -> bool = result match
