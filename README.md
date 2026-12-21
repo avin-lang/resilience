@@ -10,7 +10,7 @@ The package's module is **`dev.avinlang.resilience`**, written in Avin; the impo
 
 ```hocon
 dependencies {
-  resilience { git = "github.com/avin-lang/resilience", version = "0.0.2" }
+  resilience { git = "github.com/avin-lang/resilience", version = "0.0.3" }
 }
 ```
 
